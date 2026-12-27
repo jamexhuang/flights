@@ -363,12 +363,20 @@ def parse_js(
         return flights
     # Results live at fixed positions; a shorter list cannot say "no flights".
     if not isinstance(payload, list) or len(payload) < 4 or all(item is None for item in payload):
-        raise _format_error("The page's flight data has an unknown layout.")
+        raise _format_error(f"The page's flight data has an unknown layout: {_shape(payload)}.")
 
     flights = parse_payload(payload, include_top_results=True, shopping=shopping, source=source)
     if not flights and _has_unreadable_entries(payload):
         raise _format_error("The page lists flights, but none of them could be read.")
     return flights
+
+
+def _shape(payload) -> str:
+    """What the data looks like, without quoting any of it."""
+    if not isinstance(payload, list):
+        return type(payload).__name__
+    items = ["null" if item is None else type(item).__name__ for item in payload[:6]]
+    return f"list of {len(payload)} ({', '.join(items)}{', …' if len(payload) > 6 else ''})"
 
 
 def _has_unreadable_entries(payload: list) -> bool:

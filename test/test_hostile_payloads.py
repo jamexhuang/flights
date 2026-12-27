@@ -121,7 +121,7 @@ class ImpossiblePageTest(unittest.TestCase):
         self.assertEqual(len(parse(html_for(data))), before - 1)
 
     def test_a_page_of_nothing_but_nulls_is_not_an_empty_result(self):
-        with self.assertRaises(PageFormatError):
+        with self.assertRaisesRegex(PageFormatError, r"list of 4 \(null, null, null, null\)"):
             parse(html_for([None] * 4))
         self.assertEqual(len(parse(html_for(empty_payload()))), 0)
 

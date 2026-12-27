@@ -445,7 +445,7 @@ class SearchSessionTests(unittest.TestCase):
 
         self.assertEqual(provider.calls, [])
 
-        with patch("fast_flights.session._get_selected_html_results", return_value=None):
+        with patch("fast_flights.session.get_return_flights", return_value=MetaList()):
             with patch("fast_flights.session._get_bundled_leg_results", return_value=None):
                 with patch("fast_flights.session._build_default_client", return_value=object()):
                     with patch(
@@ -506,7 +506,7 @@ class SearchSessionTests(unittest.TestCase):
                 session = SearchSession(query, mode="ssr-first", browser_fallback=True)
                 next_session = session.select(session.results()[0])
 
-        with patch("fast_flights.session._get_selected_html_results", return_value=None):
+        with patch("fast_flights.session.get_return_flights", return_value=MetaList()):
             with patch("fast_flights.session._get_bundled_leg_results", return_value=None):
                 with patch("fast_flights.session._build_default_client", return_value=object()):
                     with patch(
