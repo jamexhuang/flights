@@ -45,6 +45,51 @@ class HostilePayloadTest(unittest.TestCase):
             data[25] = [[None, bad]]
             self.assertIsNone(parse(html_for(data)).metadata.shopping.cheapest_price)
 
+    def test_one_broken_airline_costs_only_its_own_name(self):
+        for bad in ([["U2"], "easyJet"], ["U2", {"a": 1}], ["U2", None], ["U2"], ["U2", "easyJet", 1], None, 7, "U2"):
+            data = payload("rt_eco")
+            airlines = data[7][1][1]
+            total = len(airlines)
+            airlines[0] = bad
+            with self.subTest(repr(bad)):
+                result = parse(html_for(data))
+                self.assertEqual(len(result), 8)
+                self.assertEqual(len(result.metadata.airlines), total - 1)
+                for airline in result.metadata.airlines:
+                    self.assertIsInstance(airline.code, str)
+                    self.assertIsInstance(airline.name, str)
+
+    def test_an_entry_with_an_impossible_price_is_left_out(self):
+        for bad in ("44", [44], True, {"a": 1}, float("1e999")):
+            data = payload("rt_eco")
+            data[2][0][0][1][0][1] = bad
+            page = html_for(data).replace("Infinity", "1e999")
+            with self.subTest(repr(bad)):
+                result = parse(page)
+                self.assertEqual(len(result), 7)
+                self.assertTrue(all(type(flight.price) in (int, float) for flight in result))
+
+    def test_no_readable_price_at_all_is_a_layout_change(self):
+        data = payload("rt_eco")
+        for group in (data[2][0], data[3][0]):
+            for entry in group:
+                entry[1][0][1] = {"amount": 44}
+        with self.assertRaises(PageFormatError):
+            parse(html_for(data))
+
+    def test_an_infinite_cheapest_price_is_ignored(self):
+        data = payload("rt_eco")
+        data[25] = [[None, float("inf")]]
+        page = html_for(data).replace("Infinity", "1e999")
+        self.assertIsNone(parse(page).metadata.shopping.cheapest_price)
+
+    def test_values_that_json_does_not_have(self):
+        for bad in (float("nan"), float("inf"), float("-inf")):
+            data = payload("rt_eco")
+            data[2][0][0][0][2][0][11] = bad
+            with self.assertRaises(PageFormatError):
+                parse(html_for(data))
+
     def test_random_damage_never_crashes(self):
         rng = random.Random(28)
         junk = (None, 0, -1, "", "x", [], {}, [[]], True, 1.5, [None] * 40)

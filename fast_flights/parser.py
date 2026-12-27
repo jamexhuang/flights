@@ -1,4 +1,5 @@
 import json
+import math
 from typing import TYPE_CHECKING
 
 from selectolax.lexbor import LexborHTMLParser
@@ -30,18 +31,27 @@ class MetaList(list[Flights]):
     diagnostics: "ResponseDiagnostics | None" = None
 
 
-def _parse_metadata(payload: list) -> tuple[JsMetadata, dict[str, str]]:
-    alliances = []
-    airlines = []
-
+def _code_name_pairs(payload: list, index: int) -> list[tuple[str, str]]:
     try:
-        alliances_data, airlines_data = payload[7][1][0], payload[7][1][1]
-        for code, name in alliances_data:
-            alliances.append(Alliance(code=code, name=name))
-        for code, name in airlines_data:
-            airlines.append(Airline(code=code, name=name))
-    except (IndexError, TypeError, KeyError, ValueError):
-        pass
+        pairs = payload[7][1][index]
+    except (IndexError, TypeError, KeyError):
+        return []
+    if not isinstance(pairs, list):
+        return []
+    return [
+        (pair[0], pair[1])
+        for pair in pairs
+        if isinstance(pair, list) and len(pair) == 2 and all(isinstance(text, str) for text in pair)
+    ]
+
+
+def _is_amount(value) -> bool:
+    return type(value) in (int, float) and math.isfinite(value)
+
+
+def _parse_metadata(payload: list) -> tuple[JsMetadata, dict[str, str]]:
+    alliances = [Alliance(code=code, name=name) for code, name in _code_name_pairs(payload, 0)]
+    airlines = [Airline(code=code, name=name) for code, name in _code_name_pairs(payload, 1)]
 
     meta = JsMetadata(alliances=alliances, airlines=airlines)
     airline_name_to_code: dict[str, str] = {}
@@ -102,6 +112,8 @@ def _parse_flight_entry(entry: list, airline_name_to_code: dict[str, str]) -> Fl
     try:
         flight = entry[0]
         price = entry[1][0][1]
+        if price is not None and not _is_amount(price):
+            return None
 
         select_token = None
         select_data = None
@@ -189,7 +201,7 @@ def _parse_cheapest_price(payload: list) -> int | None:
         price = payload[25][0][1]
     except (IndexError, TypeError, KeyError):
         return None
-    return price if type(price) in (int, float) else None
+    return price if _is_amount(price) else None
 
 
 def _parse_ranking_token(payload: list) -> str | None:
@@ -319,6 +331,10 @@ def parse(
     return parse_js(script.text(), shopping=shopping, source=source)
 
 
+def _reject_constant(name: str):
+    raise ValueError(f"{name} is not valid JSON")
+
+
 # Data discovery by @kftang, huge shout out!
 def parse_js(
     js: str,
@@ -327,7 +343,8 @@ def parse_js(
     source: str | None = None,
 ) -> MetaList:
     try:
-        payload, _ = json.JSONDecoder().raw_decode(js.split("data:", 1)[1].lstrip())
+        decoder = json.JSONDecoder(parse_constant=_reject_constant)
+        payload, _ = decoder.raw_decode(js.split("data:", 1)[1].lstrip())
     except (IndexError, ValueError, RecursionError) as exc:
         raise _format_error("The page's flight data is not valid JSON.") from exc
 

@@ -15,6 +15,8 @@ reads fares from the results page and fixes what the page parser was missing.
 - **The selected outbound flight could not be read** when its times end in `Z`,
   as they do for UK winter flights. `select_data` is now decoded as protobuf. If
   any flight in it cannot be read, or it is for another date, none of it is used.
+- **One damaged value no longer spoils a page.** A broken airline entry costs
+  only its own name, and a flight whose price is not a finite number is left out.
 - `SearchSession` sends the real passenger counts to the shopping RPC.
 - `get_flights("a text query")` works again. It failed on a missing method.
 
