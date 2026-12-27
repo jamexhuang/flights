@@ -3,7 +3,7 @@ import copy
 import random
 import unittest
 
-from _pages import html_for, payload
+from _pages import empty_payload, html_for, payload
 from fast_flights import PageFormatError
 from fast_flights.parser import parse
 
@@ -111,6 +111,19 @@ class HostilePayloadTest(unittest.TestCase):
                 parse(html_for(data))
             except PageFormatError:
                 pass
+
+
+class ImpossiblePageTest(unittest.TestCase):
+    def test_a_price_too_large_for_a_float_costs_one_flight(self):
+        data = payload("rt_eco")
+        before = len(parse(html_for(data)))
+        data[3][0][0][1][0][1] = 10**400
+        self.assertEqual(len(parse(html_for(data))), before - 1)
+
+    def test_a_page_of_nothing_but_nulls_is_not_an_empty_result(self):
+        with self.assertRaises(PageFormatError):
+            parse(html_for([None] * 4))
+        self.assertEqual(len(parse(html_for(empty_payload()))), 0)
 
 
 if __name__ == "__main__":

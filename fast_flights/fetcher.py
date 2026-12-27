@@ -8,7 +8,13 @@ from typing import Literal, overload, TYPE_CHECKING
 
 from primp import Client
 
-from .errors import FastFlightsError, SelectionDecodeError, check_page_response
+from .errors import (
+    ChallengeError,
+    FastFlightsError,
+    PageFetchError,
+    SelectionDecodeError,
+    check_page_response,
+)
 from .integrations.base import Integration
 from .model import ResponseDiagnostics
 from .parser import MetaList, parse
@@ -255,6 +261,8 @@ def get_return_flights(
             ``one_way_fallback`` is ``False``.
         ChallengeError, PageFetchError, PageFormatError: As in
             :func:`get_flights`. These never turn into one-way prices.
+            (On a multi-city trip a ``PageFormatError`` for the chosen flights
+            is not raised, because that page holds no flights anyway.)
     """
     _check_transport(transport)
     expected_leg = _get_expected_return_leg(q)
@@ -266,7 +274,8 @@ def get_return_flights(
         if transport == "page":
             raise ValueError("The results page holds no multi-city flights. Use transport='rpc'.")
         return _get_next_multicity_leg(
-            q, expected_leg, proxy=proxy, integration=integration, shopping=shopping
+            q, expected_leg, proxy=proxy, integration=integration, shopping=shopping,
+            one_way_fallback=one_way_fallback,
         )
 
     if q.is_decodable:
@@ -307,7 +316,11 @@ def _is_return_of(results: MetaList, q: ReturnQuery, expected_leg: "FlightQuery"
     routes = {
         (f.flights[0].from_airport.code, f.flights[-1].to_airport.code) for f in results if f.flights
     }
-    return (end, start) in routes and (start, end) not in routes
+    if (expected_leg.from_airport, expected_leg.to_airport) == (end, start):
+        return False
+    # The query names a city, so returns can use another of its airports. The
+    # outbound list would hold flights from ``start`` or to ``end``.
+    return bool(routes) and not any(origin == start or target == end for origin, target in routes)
 
 
 def _get_return_rpc_results(
@@ -347,6 +360,7 @@ def _get_next_multicity_leg(
     proxy: str | None = None,
     integration: Integration | None = None,
     shopping: ShoppingOptions | None = None,
+    one_way_fallback: bool = True,
 ) -> MetaList:
     selected_results = _get_selected_html_results(
         q, expected_leg, proxy=proxy, integration=integration
@@ -359,6 +373,10 @@ def _get_next_multicity_leg(
         bundled_results = _get_bundled_leg_results(q, proxy=proxy)
         if bundled_results is not None:
             return bundled_results
+    if not one_way_fallback:
+        empty = MetaList()
+        empty.diagnostics = ResponseDiagnostics(status="empty", http_status=200)
+        return empty
     return _get_directional_leg_results(
         q.base, q.next_leg_index, proxy=proxy, integration=integration
     )
@@ -373,6 +391,8 @@ def _get_selected_html_results(
 ) -> MetaList | None:
     try:
         parsed = parse(fetch_flights_html(q, proxy=proxy, integration=integration))
+    except (ChallengeError, PageFetchError):
+        raise
     except Exception:
         logger.debug("fetcher: selected html fetch failed", exc_info=True)
         return None

@@ -353,17 +353,19 @@ def _iter_fields(data: bytes) -> Iterator[tuple[int, int | bytes]]:
 
 
 def _submessages(data: bytes, number: int) -> list[bytes]:
-    return [
-        value for field, value in _iter_fields(data) if field == number and isinstance(value, bytes)
-    ]
+    values = [value for field, value in _iter_fields(data) if field == number]
+    if not all(isinstance(value, bytes) for value in values):
+        raise ValueError("not a message field")
+    return values
 
 
 def _decode_selected_segment(data: bytes) -> SelectedSegment:
-    fields: dict[int, str] = {
-        number: value.decode("ascii")
-        for number, value in _iter_fields(data)
-        if number in (1, 2, 3, 5, 6) and isinstance(value, bytes)
-    }
+    fields: dict[int, str] = {}
+    for number, value in _iter_fields(data):
+        if number in (1, 2, 3, 5, 6):
+            if not isinstance(value, bytes):
+                raise ValueError("not a text field")
+            fields[number] = value.decode("ascii")
     departure = _DEPARTURE.fullmatch(fields.get(2, ""))
     if (
         departure is None

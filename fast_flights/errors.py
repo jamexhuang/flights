@@ -60,7 +60,7 @@ def _is_challenge_url(url: str | None) -> bool:
     if not url:
         return False
     try:
-        path = urlsplit(url).path
+        path = urlsplit(str(url)).path
     except ValueError:
         return False
     return "/sgsync" in path or "/sorry/" in path

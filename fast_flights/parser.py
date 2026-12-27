@@ -46,7 +46,10 @@ def _code_name_pairs(payload: list, index: int) -> list[tuple[str, str]]:
 
 
 def _is_amount(value) -> bool:
-    return type(value) in (int, float) and math.isfinite(value)
+    try:
+        return type(value) in (int, float) and math.isfinite(value)
+    except OverflowError:
+        return False
 
 
 def _parse_metadata(payload: list) -> tuple[JsMetadata, dict[str, str]]:
@@ -359,7 +362,7 @@ def parse_js(
         flights.diagnostics = ResponseDiagnostics(status="empty", error_code=error_code)
         return flights
     # Results live at fixed positions; a shorter list cannot say "no flights".
-    if not isinstance(payload, list) or len(payload) < 4:
+    if not isinstance(payload, list) or len(payload) < 4 or all(item is None for item in payload):
         raise _format_error("The page's flight data has an unknown layout.")
 
     flights = parse_payload(payload, include_top_results=True, shopping=shopping, source=source)

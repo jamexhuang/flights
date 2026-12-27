@@ -4,12 +4,14 @@ from dataclasses import dataclass, field
 from typing import Literal
 
 from .browser import BrowserCapture, BrowserProvider
+from .errors import ChallengeError, FastFlightsError, SelectionDecodeError
 from .fetcher import (
     GoogleFlightsDataServiceRequest,
     _build_default_client,
     _get_bundled_leg_results,
     _get_directional_leg_results,
     _get_selected_html_results,
+    _is_multi_city,
     _query_passengers,
     _query_seat_name,
     _results_match_leg,
@@ -120,30 +122,40 @@ class SearchSession:
         return build_selected_search_url(self.query)
 
     def results(self) -> MetaList:
+        """Flights for the current leg.
+
+        Raises:
+            ChallengeError, PageFetchError, PageFormatError: As in
+                :func:`get_flights`, when no other source has the flights.
+                After a bot check no other request is sent, except by a
+                ``browser_provider`` with ``browser_fallback=True``.
+        """
         if self.is_complete:
             raise ValueError("All legs have already been selected for this session.")
 
-        if self.mode == "rpc-first":
-            rpc_results = self._rpc_results()
-            if rpc_results is not None:
-                return rpc_results
-
-            html_results = self._html_results()
-            if html_results is not None:
-                return html_results
-        else:
-            html_results = self._html_results()
-            if html_results is not None:
-                return html_results
-
-            rpc_results = self._rpc_results()
-            if rpc_results is not None:
-                return rpc_results
+        sources = [self._rpc_results, self._html_results]
+        if self.mode == "ssr-first":
+            sources.reverse()
+        page_error: FastFlightsError | None = None
+        for source in sources:
+            try:
+                results = source()
+            except FastFlightsError as exc:
+                page_error = exc
+                if isinstance(exc, ChallengeError):
+                    break
+                continue
+            if results is not None:
+                return results
 
         browser_results = self._browser_results()
         if browser_results is not None:
             return browser_results
 
+        if page_error is not None and not (
+            self.shopping is None and isinstance(page_error, SelectionDecodeError)
+        ):
+            raise page_error
         if self.shopping is not None:
             raise ValueError("Could not fetch exact shopping results for the requested session state.")
 
@@ -271,6 +283,8 @@ class SearchSession:
                     integration=self.integration,
                     shopping=self.shopping,
                 )
+            except FastFlightsError:
+                raise
             except Exception:
                 return None
             if _results_match_leg(results, expected_leg):
@@ -280,7 +294,7 @@ class SearchSession:
         if self.return_query is None:
             return None
 
-        if self.shopping is not None:
+        if self.shopping is not None or not _is_multi_city(self.query):
             try:
                 results = get_return_flights(
                     self.return_query,
@@ -289,6 +303,8 @@ class SearchSession:
                     shopping=self.shopping,
                     one_way_fallback=False,
                 )
+            except FastFlightsError:
+                raise
             except Exception:
                 return None
             return results or None
