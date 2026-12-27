@@ -6,6 +6,7 @@ from typing import TYPE_CHECKING
 
 from primp import Client
 
+from .errors import INVALID_SEARCH, REFUSED, google_error_code
 from .querying import FlightQuery, SelectedSegment
 from .parser import MetaList, parse_payload
 from .shopping_options import ShoppingOptions
@@ -137,6 +138,18 @@ def _extract_full_flights_list(
         return None
 
 
+def _rpc_error_code(raw_response_text: str) -> int | None:
+    """Google's error code in an HTTP 200 answer such as
+    ``[["wrb.fr",null,null,null,null,[13,null,[["type.googleapis.com/…ErrorResponse",…]]]]]``."""
+    for line in raw_response_text.split("\n"):
+        if line.startswith('[["wrb.fr"'):
+            try:
+                return google_error_code(json.loads(line)[0][5])
+            except (ValueError, IndexError, TypeError, KeyError, RecursionError):
+                return None
+    return None
+
+
 def _shopping_rpc_url(
     *,
     language: str,
@@ -205,7 +218,8 @@ def fetch_shopping_results(
 
     Retries up to ``max_retries`` times when the request times out or flight
     parsing returns no results (Google occasionally returns a session-init
-    response instead of flight data).
+    response instead of flight data). A request that Google refuses is not
+    retried, and its status is ``rejected``.
 
     On the first attempt, a lightweight GET warmup is sent to
     ``/travel/flights`` to establish cookies that Google expects before
@@ -241,6 +255,7 @@ def fetch_shopping_results(
     used_defaults = f_sid is None and bl is None
     http_status: int | None = None
     attempts_made = 0
+    error_code: int | None = None
 
     def _empty(status: str) -> MetaList:
         m = MetaList()
@@ -248,6 +263,7 @@ def fetch_shopping_results(
             status=status, http_status=http_status,
             elapsed_ms=round((_pc() - _t0) * 1000, 1),
             attempts=attempts_made, used_default_rpc_params=used_defaults,
+            error_code=error_code,
         )
         return m
 
@@ -282,6 +298,11 @@ def fetch_shopping_results(
             )
             price_found = flights_found[0].price
             return tokens_found, price_found, content, flights_found
+
+        # The same request gets the same answer, so neither of these is retried.
+        error_code = _rpc_error_code(content)
+        if error_code in (INVALID_SEARCH, REFUSED):
+            return tokens_found, None, content, _empty("rejected" if error_code == REFUSED else "empty")
 
     # Exhausted with 200s but no results → empty (soft-block-shaped)
     return tokens_found, None, content, _empty("empty")

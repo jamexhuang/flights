@@ -57,6 +57,14 @@ class MyIntegration(Integration):
         return "...html from your own client..."
 ```
 
+If your client knows the status code and the URL it ended up on, check them, so that a bot check or a rate limit is not mistaken for a changed page:
+
+```python
+from fast_flights import check_page_response
+
+check_page_response(response.status_code, response.url, response.text)
+```
+
 Then pass it into `get_flights()` or `get_return_flights()`:
 
 ```python

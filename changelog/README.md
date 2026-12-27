@@ -9,6 +9,7 @@ add it to the index below (newest first).
 
 ## Entries
 
+- [v3.9.0 – Page-first fares, correct return prices and typed errors](2026-12-28-page-first-fares.md) — 2026-12-28
 - [v3.8.0 – Shopping passenger counts & response diagnostics](2026-07-08-passenger-counts-and-diagnostics.md) — 2026-07-08
 - [v3.5.6 – Portable ReturnQuery URLs](2026-03-11-portable-urls.md) — 2026-03-11
 - [v3.5.5 – Browser provider improvements](2026-03-11-browser-provider-improvements.md) — 2026-03-11

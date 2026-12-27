@@ -66,16 +66,30 @@ class ShoppingMetadata:
     cheapest_price: int | None = None
     ranking_token: str | None = None
     groups: list[ShoppingGroup] = field(default_factory=list)
+    hidden_count: int | None = None
+    """How many more flights Google says it is not listing."""
+    price_basis: Literal["trip_total", "one_way"] | None = None
+    """``trip_total``: prices cover the whole trip that was asked for.
+    ``one_way``: a round trip was asked for, but only this leg could be priced."""
 
 
 @dataclass
 class ResponseDiagnostics:
-    """Per-call upstream diagnostics attached to a returned MetaList."""
-    status: Literal["ok", "empty", "http_error", "blocked"]
+    """Per-call upstream diagnostics attached to a returned MetaList or error.
+
+    ``challenged``: Google asked for a bot check. ``rejected``: the shopping RPC
+    refused the request. ``format_error``: the page's data could not be read.
+    """
+    status: Literal[
+        "ok", "empty", "http_error", "blocked", "challenged", "rejected", "format_error"
+    ]
     http_status: int | None = None
     elapsed_ms: float | None = None
     attempts: int = 1
     used_default_rpc_params: bool = False
+    error_code: int | None = None
+    """Google's own error code, if it sent one. 3: the search is not possible,
+    for example because the date is not on sale yet. 13: the request was refused."""
 
 
 @dataclass

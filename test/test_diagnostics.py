@@ -80,7 +80,7 @@ class GetFlightsDiagnosticsPreservedTest(unittest.TestCase):
         with patch("fast_flights.fetcher.fetch_shopping_results",
                    return_value=([], None, "", blocked)), \
              patch("fast_flights.fetcher._build_default_client", return_value=object()):
-            result = get_flights(q, shopping=ShoppingOptions())
+            result = get_flights(q, shopping=ShoppingOptions(), transport="rpc")
         self.assertEqual(len(result), 0)
         self.assertEqual(result.diagnostics.status, "blocked")  # NOT discarded
 

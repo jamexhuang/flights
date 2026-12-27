@@ -85,7 +85,7 @@ class ShoppingOptionsTests(unittest.TestCase):
         )
         self.assertEqual(inner[-4:], [2, 0, 0, 2])
 
-    def test_get_flights_preserves_html_default_and_uses_rpc_when_shopping_is_set(self):
+    def test_get_flights_uses_the_rpc_only_when_asked(self):
         query = create_query(
             flights=[FlightQuery(date="2026-05-10", from_airport="LHR", to_airport="TPE")],
             trip="one-way",
@@ -108,7 +108,7 @@ class ShoppingOptionsTests(unittest.TestCase):
 
         with patch("fast_flights.fetcher.fetch_shopping_results", return_value=([], 100, "", [])) as rpc_mock:
             with patch("fast_flights.fetcher.fetch_flights_html") as html_mock:
-                get_flights(query, shopping=ShoppingOptions())
+                get_flights(query, shopping=ShoppingOptions(), transport="rpc")
 
         rpc_mock.assert_called_once()
         html_mock.assert_not_called()

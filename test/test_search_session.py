@@ -524,5 +524,51 @@ class SearchSessionTests(unittest.TestCase):
         self.assertEqual(returning[0].flights[0].from_airport.code, "TPE")
 
 
+class SessionHonestyTests(unittest.TestCase):
+    def _query(self, trip="round-trip", **pax):
+        return create_query(
+            flights=[
+                FlightQuery(date="2026-05-01", from_airport="LHR", to_airport="TPE"),
+                FlightQuery(date="2026-05-17", from_airport="TPE", to_airport="LHR"),
+            ],
+            trip=trip,
+            passengers=Passengers(**(pax or {"adults": 1})),
+            currency="GBP",
+        )
+
+    def test_rpc_gets_the_real_passengers(self):
+        seen = []
+
+        def fake_fetch(**kwargs):
+            seen.append(kwargs["passenger_counts"])
+            return [], 1, "", _results(_flight("LHR", "TPE", price=1, select_token="t", select_data='["x"]'))
+
+        with patch("fast_flights.session._build_default_client", return_value=object()):
+            with patch("fast_flights.session.fetch_shopping_results", side_effect=fake_fetch):
+                SearchSession(self._query(adults=2, children=1)).results()
+        self.assertEqual(seen, [(2, 1, 0, 0)])
+
+    def test_sorted_return_leg_never_falls_back_to_one_way_prices(self):
+        query = self._query()
+        outbound = _flight("LHR", "TPE", price=1, select_token="t", select_data='["x"]')
+        session = SearchSession(
+            query, return_query=select_flight(query, outbound), shopping=ShoppingOptions(result_sort="price")
+        )
+        with patch("fast_flights.session._build_default_client", return_value=object()):
+            with patch("fast_flights.session.fetch_shopping_results", side_effect=TimeoutError):
+                with patch("fast_flights.session.get_return_flights", return_value=MetaList()) as returns:
+                    with self.assertRaisesRegex(ValueError, "exact shopping results"):
+                        session.results()
+        self.assertIs(returns.call_args.kwargs["one_way_fallback"], False)
+
+    def test_unknown_selection_is_not_put_in_the_url(self):
+        query = self._query()
+        outbound = _flight("LHR", "TPE", price=1, select_token="t", select_data='["opaque"]')
+        outbound.flights = []
+        session = SearchSession(query, return_query=select_flight(query, outbound))
+        self.assertEqual(session.current_search_tfs, query.to_str())
+        self.assertNotIn("opaque", session.current_search_url())
+
+
 if __name__ == "__main__":
     unittest.main()

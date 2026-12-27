@@ -3,7 +3,7 @@ import unittest
 from base64 import urlsafe_b64decode
 from urllib.parse import parse_qs, urlparse
 
-from fast_flights.querying import FlightQuery, Passengers, SelectedSegment, build_booking_tfs, build_booking_url, create_query
+from fast_flights.querying import _iter_fields, FlightQuery, Passengers, SelectedSegment, build_booking_tfs, build_booking_url, create_query
 from fast_flights.shopping_options import ShoppingOptions
 from fast_flights.shopping import _extract_full_flights_list
 
@@ -61,38 +61,7 @@ def _flight_entry(
 
 def _extract_varint_field(tfs: str, field_number: int) -> int | None:
     data = urlsafe_b64decode(tfs + "=" * (-len(tfs) % 4))
-    idx = 0
-    while idx < len(data):
-        key = data[idx]
-        idx += 1
-        wire_type = key & 0b111
-        current_field = key >> 3
-        if wire_type == 0:
-            shift = 0
-            value = 0
-            while True:
-                byte = data[idx]
-                idx += 1
-                value |= (byte & 0x7F) << shift
-                if byte < 0x80:
-                    break
-                shift += 7
-            if current_field == field_number:
-                return value
-        elif wire_type == 2:
-            shift = 0
-            length = 0
-            while True:
-                byte = data[idx]
-                idx += 1
-                length |= (byte & 0x7F) << shift
-                if byte < 0x80:
-                    break
-                shift += 7
-            idx += length
-        else:
-            raise AssertionError(f"Unsupported wire type in test helper: {wire_type}")
-    return None
+    return next((value for number, value in _iter_fields(data) if number == field_number), None)
 
 
 class ShoppingParserRegressionTests(unittest.TestCase):
@@ -261,14 +230,15 @@ class ShoppingParserRegressionTests(unittest.TestCase):
 
         tfs = build_booking_tfs(query, selected_legs)
         self.assertIsNotNone(tfs)
-        self.assertEqual(_extract_varint_field(tfs, 2), 3)
+        self.assertEqual(_extract_varint_field(tfs, 2), 2)
+        self.assertEqual(_extract_varint_field(tfs, 19), 3)
 
         booking_url = build_booking_url(query, selected_legs)
         self.assertIsNotNone(booking_url)
         parsed = urlparse(booking_url)
         params = parse_qs(parsed.query)
         self.assertEqual(parsed.path, "/travel/flights/booking")
-        self.assertEqual(_extract_varint_field(params["tfs"][0], 2), 3)
+        self.assertEqual(_extract_varint_field(params["tfs"][0], 19), 3)
 
 
 if __name__ == "__main__":

@@ -70,7 +70,7 @@ Use IATA airport codes like `"TPE"`, `"NRT"`, or `"JFK"` in `FlightQuery`. The r
 
 ## Google shopping ranking and sorting
 
-Use `ShoppingOptions` when you want the same server-side ranking and ordering that Google Flights uses in its shopping RPC:
+Use `ShoppingOptions` when you want the same server-side ranking and ordering that Google Flights offers:
 
 ```python
 from fast_flights import ShoppingOptions, get_flights
@@ -91,10 +91,31 @@ Supported values:
 
 When `shopping` is provided:
 
-- `get_flights()` and `get_return_flights()` use the shopping RPC instead of HTML parsing
-- result order matches Google’s RPC order
-- `results.metadata.shopping` includes ranking metadata such as `ranking_mode`, `result_sort`, `cheapest_price`, `ranking_token`, `source`, and Google group boundaries
+- one-way and round trips read the sorted results page; multi-city trips use the shopping RPC, because their page holds no flights
+- result order matches Google’s order
+- `results.metadata.shopping` includes ranking metadata such as `ranking_mode`, `result_sort`, `cheapest_price`, `hidden_count`, `price_basis`, `ranking_token`, `source`, and Google group boundaries
 - each `Flights` item carries additive `rank`, `group_key`, and `group_title` metadata
+
+Pass `transport="rpc"` to call the shopping RPC for any trip. Google refuses most anonymous RPC requests; the result is then empty with `diagnostics.status == "rejected"`.
+
+## No flights, or no answer?
+
+An empty list with `results.diagnostics.status == "empty"` means that Google lists no flights. If Google's answer cannot be read, you get an error instead:
+
+```python
+from fast_flights import ChallengeError, PageFetchError, PageFormatError
+
+try:
+    results = get_flights(query)
+except ChallengeError:
+    ...  # Google wants a bot check: slow down and try again later
+except PageFetchError as error:
+    ...  # HTTP error; error.diagnostics.status == "blocked" for 429 and 403
+except PageFormatError:
+    ...  # the page layout changed
+```
+
+All of them derive from `FastFlightsError`.
 
 ## Round-trip searches
 
@@ -132,9 +153,9 @@ returning = get_return_flights(return_query)
 
 Each outbound result carries a hidden `select_token`. `select_flight()` wraps that token into a `ReturnQuery`.
 
-`get_return_flights()` first tries Google's selected-flight HTML and verifies that the returned itinerary direction matches the requested return leg. If Google still serves the wrong payload there, the library rebuilds the browser-style selected `tfs` state from the chosen outbound segments and fetches the bundled return page again.
+`get_return_flights()` fetches the return page for the chosen outbound flight. Its prices are totals for the whole trip, and `returning.metadata.shopping.price_basis` is `"trip_total"`.
 
-Only if both HTML paths fail does the library fall back to an independent one-way query for the requested return leg. In that last-resort mode, the returned `Flights.price` values are per-leg one-way prices rather than Google's selected round-trip total.
+If Google lists no returns for that flight, the library searches the return leg on its own. Those are one-way prices and `price_basis` is `"one_way"`, so do not show them as a total. Pass `one_way_fallback=False` to get an empty list instead.
 
 ### Session workflow
 

@@ -1,6 +1,14 @@
 import logging as _logging
 
 from . import integrations
+from .errors import (
+    ChallengeError,
+    FastFlightsError,
+    PageFetchError,
+    PageFormatError,
+    SelectionDecodeError,
+    check_page_response,
+)
 from .model import ResponseDiagnostics
 
 _logging.getLogger("fast_flights").addHandler(_logging.NullHandler())
@@ -40,6 +48,12 @@ from .session import SearchSession
 
 __all__ = [
     "ResponseDiagnostics",
+    "FastFlightsError",
+    "ChallengeError",
+    "PageFetchError",
+    "PageFormatError",
+    "SelectionDecodeError",
+    "check_page_response",
     "BrowserArtifacts",
     "BrowserCapture",
     "BrowserProvider",

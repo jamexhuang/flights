@@ -10,6 +10,7 @@ from .fetcher import (
     _get_bundled_leg_results,
     _get_directional_leg_results,
     _get_selected_html_results,
+    _query_passengers,
     _query_seat_name,
     _results_match_leg,
     get_flights,
@@ -21,6 +22,7 @@ from .parser import MetaList
 from .querying import (
     Query,
     ReturnQuery,
+    _effective_return_tfs,
     build_booking_tfs,
     build_booking_url,
     build_selected_search_url,
@@ -92,7 +94,7 @@ class SearchSession:
     @property
     def current_search_tfs(self) -> str:
         if self.return_query is not None:
-            return build_booking_tfs(self.query, self.selected_legs) or self.return_query.selected_tfs or self.query.to_str()
+            return _effective_return_tfs(self.query, self.selected_legs) or self.query.to_str()
         return self.query.to_str()
 
     @property
@@ -213,6 +215,7 @@ class SearchSession:
     def _rpc_results(self) -> MetaList | None:
         try:
             client = _build_default_client(proxy=self.proxy)
+            p = _query_passengers(self.query)
             _, _, _, flights_found = fetch_shopping_results(
                 client=client,
                 legs=self.query._flights or [],
@@ -222,6 +225,7 @@ class SearchSession:
                 language=self.query.language if self.query.language else "en-US",
                 currency=self.query.currency if self.query.currency else "USD",
                 seat=_query_seat_name(self.query),
+                passenger_counts=(p.adults, p.children, p.infants_in_seat, p.infants_on_lap),
                 f_sid=self.shopping_context.f_sid,
                 bl=self.shopping_context.bl,
                 referer=self.shopping_context.referer or self.current_search_url(),
@@ -278,14 +282,16 @@ class SearchSession:
 
         if self.shopping is not None:
             try:
-                return get_return_flights(
+                results = get_return_flights(
                     self.return_query,
                     proxy=self.proxy,
                     integration=self.integration,
                     shopping=self.shopping,
+                    one_way_fallback=False,
                 )
             except Exception:
                 return None
+            return results or None
 
         selected_results = _get_selected_html_results(
             self.return_query,

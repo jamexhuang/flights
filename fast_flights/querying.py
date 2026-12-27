@@ -1,12 +1,16 @@
 from base64 import b64decode, b64encode
-from dataclasses import dataclass
-from datetime import datetime as Datetime
+from dataclasses import dataclass, replace
+from datetime import date as Date, datetime as Datetime
 import re
-from typing import Literal, Optional, Union
+from typing import TYPE_CHECKING, Iterator, Literal
 from urllib.parse import urlencode
 
 from .pb.flights_pb2 import Airport, FlightData, Info, Passenger, Seat, Trip
 from .types import Currency, Language, SeatType, TripType
+
+if TYPE_CHECKING:
+    from .model import Flights
+    from .shopping_options import ShoppingOptions
 
 
 @dataclass
@@ -20,6 +24,8 @@ class Query:
     language: str
     currency: str
     _flights: list['FlightQuery'] | None = None
+    tfu: str = ""
+    """Sort order for the results page, from :meth:`ShoppingOptions.tfu`."""
 
     def pb(self) -> Info:
         """(internal) Protobuf data. (`Info`)"""
@@ -50,11 +56,19 @@ class Query:
             + self.language
             + "&curr="
             + self.currency
+            + (f"&tfu={self.tfu}" if self.tfu else "")
         )
 
     def params(self) -> dict[str, str]:
         """Create `params` in dictionary form."""
-        return {"tfs": self.to_str(), "hl": self.language, "curr": self.currency}
+        params = {"tfs": self.to_str(), "hl": self.language, "curr": self.currency}
+        if self.tfu:
+            params["tfu"] = self.tfu
+        return params
+
+    def for_page(self, shopping: "ShoppingOptions | None") -> "Query":
+        """A copy that asks the results page for this ranking and sort order."""
+        return self if shopping is None else replace(self, tfu=_page_tfu(shopping))
 
     def __repr__(self) -> str:
         return "Query(...)"
@@ -191,21 +205,33 @@ class ReturnQuery:
     selection_tokens: tuple[str, ...] = ()
     selected_legs: tuple[tuple[SelectedSegment, ...], ...] = ()
 
+    @property
+    def is_decodable(self) -> bool:
+        """Whether every selected leg is known, so the itinerary can be replayed."""
+        return bool(self.selected_legs) and all(self.selected_legs)
+
+    def for_page(self, shopping: "ShoppingOptions | None" = None) -> "ReturnQuery":
+        """A copy for fetching the return page.
+
+        On the page, ``tfu`` holds the sort order. The selection token in
+        :attr:`tfu` is only for links that a person opens on Google Flights.
+        """
+        return replace(self, tfu=_page_tfu(shopping))
+
     def params(self) -> dict[str, str]:
-        """Create `params` in dictionary form, including the ``tfu`` key."""
+        """Create `params` in dictionary form, including the ``tfu`` key if set."""
         p = self.base.params()
-        # Use a fully rebuilt booking tfs string only when every selected leg can
-        # be reconstructed. Synthetic selector flows can carry a valid
-        # ``selected_tfs`` even when ``selected_legs`` was initially empty.
-        tfs = _effective_return_tfs(self.base, self.selected_legs, self.selected_tfs)
+        p.pop("tfu", None)
+        tfs = _effective_return_tfs(self.base, self.selected_legs)
         if tfs:
             p["tfs"] = tfs
-        p["tfu"] = self.tfu
+        if self.tfu:
+            p["tfu"] = self.tfu
         return p
 
     def url(self) -> str:
         """Get the URL for this return-flight query."""
-        tfs = _effective_return_tfs(self.base, self.selected_legs, self.selected_tfs) or self.base.to_str()
+        tfs = _effective_return_tfs(self.base, self.selected_legs) or self.base.to_str()
         return (
             "https://www.google.com/travel/flights/search?tfs="
             + tfs
@@ -213,12 +239,18 @@ class ReturnQuery:
             + self.base.language
             + "&curr="
             + self.base.currency
-            + "&tfu="
-            + self.tfu
+            + (f"&tfu={self.tfu}" if self.tfu else "")
         )
 
     def __repr__(self) -> str:
         return "ReturnQuery(...)"
+
+
+def _page_tfu(shopping: "ShoppingOptions | None") -> str:
+    """The results page's sort parameter, or ``""`` for Google's default order."""
+    from .shopping_options import ShoppingOptions
+
+    return "" if shopping is None or shopping == ShoppingOptions() else shopping.tfu()
 
 
 def _build_tfu(token: str) -> str:
@@ -263,7 +295,7 @@ def _extract_selected_tfs(select_data: str | None) -> str | None:
 
     try:
         decoded = json.loads(select_data)
-    except json.JSONDecodeError:
+    except (ValueError, RecursionError):
         return select_data
 
     if isinstance(decoded, list) and decoded and isinstance(decoded[0], str):
@@ -275,51 +307,114 @@ def _extract_selected_tfs(select_data: str | None) -> str | None:
     return None
 
 
-_SELECT_DATA_SEGMENT_PATTERN = re.compile(
-    rb'\n[\x00-\xff]\n\x03(?P<from>[A-Z0-9]{3})'
-    rb'\x12\x19(?P<departure>[0-9T:+-]{25})'
-    rb'\x1a\x03(?P<to>[A-Z0-9]{3})'
-    rb'"\x19(?P<arrival>[0-9T:+-]{25})'
-    rb'\*\x02(?P<airline>[A-Z0-9]{2,3})'
-    rb'2[\x01-\x08](?P<flight>[0-9A-Z]{1,8})'
-)
+_AIRPORT = re.compile(r"[A-Z0-9]{3}")
+_AIRLINE = re.compile(r"[A-Z0-9]{2,3}")
+_FLIGHT_NUMBER = re.compile(r"[A-Z0-9]{1,8}")
+_DEPARTURE = re.compile(r"(\d{4}-\d{2}-\d{2})T\d{2}:\d{2}(:\d{2})?(Z|[+-]\d{2}:\d{2})?", re.ASCII)
 
 
-def _extract_selected_leg_from_select_data(select_data: str | None) -> tuple[SelectedSegment, ...]:
-    """Best-effort segment reconstruction from ``Flights.select_data``.
+def _iter_fields(data: bytes) -> Iterator[tuple[int, int | bytes]]:
+    """Yield the ``(number, value)`` pairs of a protobuf message.
 
-    Google's selected-flight payload contains a compact protobuf-like blob with
-    all chosen segment details. Synthetic ``Flights`` objects created from a
-    token + ``select_data`` pair do not carry ``flight.flights``, so we decode
-    the raw blob and recover the selected legs directly.
+    Raises:
+        ValueError: The bytes are cut off or are not a protobuf message.
+    """
+    index = 0
+
+    def varint() -> int:
+        nonlocal index
+        value = 0
+        for shift in range(0, 70, 7):
+            if index >= len(data):
+                break
+            byte = data[index]
+            index += 1
+            value |= (byte & 0x7F) << shift
+            if byte < 0x80:
+                return value
+        raise ValueError("bad varint")
+
+    while index < len(data):
+        key = varint()
+        number, wire_type = key >> 3, key & 7
+        if wire_type == 0:
+            yield number, varint()
+            continue
+        if wire_type == 2:
+            size = varint()
+        elif wire_type in (1, 5):
+            size = 8 if wire_type == 1 else 4
+        else:
+            raise ValueError("unknown wire type")
+        if index + size > len(data):
+            raise ValueError("truncated field")
+        yield number, data[index : index + size]
+        index += size
+
+
+def _submessages(data: bytes, number: int) -> list[bytes]:
+    return [
+        value for field, value in _iter_fields(data) if field == number and isinstance(value, bytes)
+    ]
+
+
+def _decode_selected_segment(data: bytes) -> SelectedSegment:
+    fields: dict[int, str] = {
+        number: value.decode("ascii")
+        for number, value in _iter_fields(data)
+        if number in (1, 2, 3, 5, 6) and isinstance(value, bytes)
+    }
+    departure = _DEPARTURE.fullmatch(fields.get(2, ""))
+    if (
+        departure is None
+        or not _AIRPORT.fullmatch(fields.get(1, ""))
+        or not _AIRPORT.fullmatch(fields.get(3, ""))
+        or not _AIRLINE.fullmatch(fields.get(5, ""))
+        or not _FLIGHT_NUMBER.fullmatch(fields.get(6, ""))
+    ):
+        raise ValueError("incomplete segment")
+    return SelectedSegment(
+        from_airport=fields[1],
+        departure_date=Date.fromisoformat(departure[1]).isoformat(),
+        to_airport=fields[3],
+        airline_code=fields[5],
+        flight_number=fields[6],
+    )
+
+
+def _extract_selected_leg_from_select_data(
+    select_data: str | None,
+    *,
+    departure_date: str | None = None,
+) -> tuple[SelectedSegment, ...]:
+    """Read the chosen flights from ``Flights.select_data``.
+
+    The blob is a protobuf message: field 4, then field 1, then one field 1 per
+    flight, holding 1 origin, 2 departure, 3 destination, 5 airline and 6 flight
+    number. Synthetic ``Flights`` objects created from a token + ``select_data``
+    pair do not carry ``flight.flights``, so this is their only source.
+
+    Returns ``()`` unless every flight can be read. A partial selection would
+    price a different itinerary. With ``departure_date``, the first flight must
+    also leave on that day.
     """
     selected_tfs = _extract_selected_tfs(select_data)
     if not selected_tfs:
         return ()
-
     try:
         padded = selected_tfs + ("=" * (-len(selected_tfs) % 4))
         payload = b64decode(padded, altchars=b"-_")
-    except Exception:
+        segments = tuple(
+            _decode_selected_segment(segment)
+            for selection in _submessages(payload, 4)
+            for leg in _submessages(selection, 1)
+            for segment in _submessages(leg, 1)
+        )
+    except ValueError:  # includes binascii.Error and UnicodeError
         return ()
-
-    segments: list[SelectedSegment] = []
-    for match in _SELECT_DATA_SEGMENT_PATTERN.finditer(payload):
-        try:
-            departure = match.group("departure").decode("utf-8")
-            segments.append(
-                SelectedSegment(
-                    from_airport=match.group("from").decode("utf-8"),
-                    departure_date=departure[:10],
-                    to_airport=match.group("to").decode("utf-8"),
-                    airline_code=match.group("airline").decode("utf-8"),
-                    flight_number=match.group("flight").decode("utf-8"),
-                )
-            )
-        except Exception:
-            return ()
-
-    return tuple(segments)
+    if segments and departure_date is not None and segments[0].departure_date != departure_date:
+        return ()
+    return segments
 
 
 def _format_segment_date(date: tuple[int, int, int] | list[int]) -> str:
@@ -360,14 +455,20 @@ def _encode_selected_segment(segment: SelectedSegment) -> bytes:
     )
 
 
+def _flight_date(flight: FlightQuery) -> str:
+    return flight.date if isinstance(flight.date, str) else flight.date.strftime("%Y-%m-%d")
+
+
 def _encode_selected_leg(
     flight: FlightQuery,
     selected_segments: tuple[SelectedSegment, ...] = (),
 ) -> bytes:
-    date = flight.date if isinstance(flight.date, str) else flight.date.strftime("%Y-%m-%d")
-    leg = _encode_len(2, date.encode("utf-8"))
+    leg = _encode_len(2, _flight_date(flight).encode("utf-8"))
     for segment in selected_segments:
         leg += _encode_len(4, _encode_selected_segment(segment))
+    # Google ignores the itinerary-wide limit in field 16; this is the one it applies.
+    if flight.max_stops is not None:
+        leg += _encode_field_varint(5, flight.max_stops)
     leg += _encode_len(13, _encode_selected_airport(flight.from_airport))
     leg += _encode_len(14, _encode_selected_airport(flight.to_airport))
     return leg
@@ -414,8 +515,11 @@ def build_booking_tfs(query: Query, selected_legs: tuple[tuple[SelectedSegment, 
                 )
                 for idx, flight in enumerate(flights_list)
             ),
-            _encode_field_varint(8, 1),
-            _encode_field_varint(9, 1),
+            *(
+                _encode_field_varint(8, passenger)
+                for passenger in getattr(query, "passengers", None) or [Passenger.ADULT]
+            ),
+            _encode_field_varint(9, getattr(query, "seat", None) or Seat.ECONOMY),
             _encode_field_varint(14, 1),
             _encode_len(16, _encode_field_varint(1, _selected_tfs_max_stops(query))),
             _encode_field_varint(19, query.trip),
@@ -427,13 +531,11 @@ def build_booking_tfs(query: Query, selected_legs: tuple[tuple[SelectedSegment, 
 def _effective_return_tfs(
     query: Query,
     selected_legs: tuple[tuple[SelectedSegment, ...], ...],
-    selected_tfs: str | None,
 ) -> str | None:
+    """The ``tfs`` with the selected flights, or ``None`` if any leg is unknown."""
     if selected_legs and all(selected_legs):
-        rebuilt = build_booking_tfs(query, selected_legs)
-        if rebuilt:
-            return rebuilt
-    return selected_tfs
+        return build_booking_tfs(query, selected_legs)
+    return None
 
 
 def build_selected_tfs(query: Query, selected_legs: tuple[tuple[SelectedSegment, ...], ...]) -> str | None:
@@ -479,7 +581,6 @@ def build_selected_search_url(
         tfs = _effective_return_tfs(
             query_or_return_query.base,
             query_or_return_query.selected_legs,
-            query_or_return_query.selected_tfs,
         ) or query_or_return_query.base.to_str()
         if query_or_return_query.base.trip == Trip.MULTI_CITY:
             params = urlencode(
@@ -556,7 +657,14 @@ def select_flight(query: "Query | ReturnQuery", flight: "Flights") -> ReturnQuer
 
     tfu = _build_tfu(flight.select_token)
     selected_tfs = _extract_selected_tfs(flight.select_data)
-    selected_leg = _extract_selected_leg(flight) or _extract_selected_leg_from_select_data(flight.select_data)
+    base, leg_index = (
+        (query.base, query.next_leg_index) if isinstance(query, ReturnQuery) else (query, 0)
+    )
+    requested = base._flights or []
+    selected_leg = _extract_selected_leg(flight) or _extract_selected_leg_from_select_data(
+        flight.select_data,
+        departure_date=_flight_date(requested[leg_index]) if leg_index < len(requested) else None,
+    )
 
     if isinstance(query, ReturnQuery):
         selection_tokens = (*query.selection_tokens, flight.select_token)

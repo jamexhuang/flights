@@ -14,14 +14,8 @@ jobs:
       - run: pip install -e . pytest
       - name: Run mocked test suite (excludes live-network scripts)
         run: |
-          python -m pytest -v \
-            test/test_passenger_counts.py \
-            test/test_diagnostics.py \
-            test/test_logging.py \
-            test/test_search_session.py \
-            test/test_shopping_options.py \
-            test/test_browser_provider.py \
-            test/test_issue_1_regression.py \
-            test/test_seat_regression.py \
-            test/test_selected_page_context.py \
-            test/test_tfs_multi_city.py
+          python -m pytest -v test \
+            --ignore=test/test_baggage.py \
+            --ignore=test/test_cabin_stability.py \
+            --ignore=test/test_flight_search.py \
+            --ignore=test/test_tw_comprehensive.py

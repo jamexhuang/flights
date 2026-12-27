@@ -44,25 +44,30 @@ returning = get_return_flights(return_query)
 
 Raises `ValueError` if the chosen result has no `select_token`.
 
-### `get_return_flights(q, /, *, proxy=None, integration=None) -> MetaList`
+### `get_return_flights(q, /, *, proxy=None, integration=None, shopping=None, transport="auto", one_way_fallback=True) -> MetaList`
 
 - `q`: a `ReturnQuery`
 - `proxy`: optional proxy string
 - `integration`: optional custom `Integration`
+- `shopping`: optional `ShoppingOptions` for the ranking and sort order
+- `transport`: `auto` and `page` read the return page; `rpc` calls the shopping RPC
+- `one_way_fallback`: what to do if Google lists no returns for the chosen flight
 
 Returns the same parsed `Flights` model as `get_flights()`.
 
-When Google serves the selected page with the correct reverse-direction SSR payload, those parsed results are returned directly.
+One request is sent, for the chosen flights with the query's passengers, cabin and stop limit. `Flights.price` is the total for the whole trip, and `metadata.shopping.price_basis` is `"trip_total"`.
 
-When Google still responds with the wrong selected-flight HTML payload, `get_return_flights()` next rebuilds the browser-style selected `tfs` state from the chosen outbound segments and fetches that bundled return page directly.
+| Situation | `one_way_fallback=True` | `one_way_fallback=False` |
+|---|---|---|
+| Google lists no returns for the chosen flight, for example because it sold out | one-way search, `price_basis="one_way"` | empty list |
+| The chosen flight cannot be read from `select_data` | one-way search, `price_basis="one_way"` | `SelectionDecodeError` |
+| Bot check, HTTP error or new page layout | the error is raised | the error is raised |
 
-Only if both HTML paths fail does it fall back to an independent one-way search for the requested return leg so the returned route direction is still correct.
+A one-way price covers the return leg only. Do not show it as the trip total.
 
-In that last-resort mode, `Flights.price` is the one-way price for the return leg rather than Google's selected round-trip total.
+`FlightQuery.airlines` is not applied to return flights.
 
 ## Experimental browser parity
-
-`get_return_flights()` keeps the stable built-in HTTP/HTML fallback chain above.
 
 If you need an additional browser-assisted fallback for later legs, use `SearchSession` with `browser_fallback=True` and a `browser_provider`:
 
@@ -105,7 +110,7 @@ return_query = select_flight(query, outbound[0])
 returning = get_return_flights(return_query, integration=integration)
 ```
 
-Custom integrations are used for the primary HTML fetch path. The rebuilt selected-`tfs` fallback currently uses the built-in client, so if your integration is required to reach Google at all, the final fallback may still be the directional one-way search.
+Custom integrations are used for every page, including the one-way fallback.
 
 ## Boundary with multi-city
 

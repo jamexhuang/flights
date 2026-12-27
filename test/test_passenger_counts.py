@@ -37,11 +37,10 @@ class GetFlightsPassengerThreadingTest(unittest.TestCase):
             captured["pc"] = kwargs.get("passenger_counts")
             return [], None, "", None
 
-        # shopping is not None forces the shopping branch
         with patch("fast_flights.fetcher.fetch_shopping_results", side_effect=fake_fetch), \
              patch("fast_flights.fetcher._build_default_client", return_value=object()):
             from fast_flights.shopping_options import ShoppingOptions
-            get_flights(q, shopping=ShoppingOptions())
+            get_flights(q, shopping=ShoppingOptions(), transport="rpc")
 
         self.assertEqual(captured["pc"], (2, 1, 0, 0))
 
@@ -83,7 +82,7 @@ class ReturnFlightsPassengerThreadingTest(unittest.TestCase):
              patch("fast_flights.fetcher._get_expected_return_leg", return_value=object()):
             try:
                 from fast_flights import get_return_flights
-                get_return_flights(rq, shopping=ShoppingOptions())
+                get_return_flights(rq, shopping=ShoppingOptions(), transport="rpc")
             except ValueError:
                 pass  # _results_match_leg fails on the stub; we only assert the kwarg
 

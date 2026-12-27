@@ -151,31 +151,15 @@ class Issue1RegressionTests(unittest.TestCase):
         self.assertIs(actual, correct_results)
         fallback.assert_not_called()
 
-    def test_get_return_flights_prefers_bundled_results_before_directional_one_way_fallback(self):
-        selected = select_flight(self.roundtrip_query, self.outbound_flight)
-        wrong_results = _results("TPE", "NRT", price=1000)
-        bundled_results = _results("NRT", "TPE", price=1799)
-
-        with patch("fast_flights.fetcher.fetch_flights_html", return_value="<html/>"):
-            with patch("fast_flights.fetcher.parse", return_value=wrong_results):
-                with patch("fast_flights.fetcher._get_bundled_leg_results", return_value=bundled_results) as bundled:
-                    with patch("fast_flights.fetcher.get_flights") as fallback:
-                        actual = get_return_flights(selected)
-
-        self.assertIs(actual, bundled_results)
-        fallback.assert_not_called()
-        bundled.assert_called_once()
-
-    def test_get_return_flights_falls_back_to_directional_one_way_results_when_bundled_replay_has_no_match(self):
+    def test_get_return_flights_falls_back_to_directional_one_way_results_when_the_page_has_no_match(self):
         selected = select_flight(self.roundtrip_query, self.outbound_flight)
         wrong_results = _results("TPE", "NRT", price=1000)
         fallback_results = _results("NRT", "TPE", price=1200)
 
         with patch("fast_flights.fetcher.fetch_flights_html", return_value="<html/>"):
             with patch("fast_flights.fetcher.parse", return_value=wrong_results):
-                with patch("fast_flights.fetcher._get_bundled_leg_results", return_value=None):
-                    with patch("fast_flights.fetcher.get_flights", return_value=fallback_results) as fallback:
-                        actual = get_return_flights(selected)
+                with patch("fast_flights.fetcher.get_flights", return_value=fallback_results) as fallback:
+                    actual = get_return_flights(selected)
 
         self.assertIs(actual, fallback_results)
         fallback_query = fallback.call_args.args[0]
@@ -190,17 +174,17 @@ class Issue1RegressionTests(unittest.TestCase):
             observed["selected_legs"] = kwargs.get("selected_legs")
             return [], 1000, "", _results("TPE", "NRT", price=1000)
 
-        with patch("fast_flights.fetcher._get_selected_html_results", return_value=None):
-            with patch("fast_flights.fetcher._build_default_client", return_value=object()):
-                with patch("fast_flights.fetcher.fetch_shopping_results", side_effect=fake_fetch_shopping_results):
-                    with self.assertRaisesRegex(
-                        ValueError,
-                        "Could not fetch exact shopping results for the requested return leg.",
-                    ):
-                        get_return_flights(
-                            selected,
-                            shopping=ShoppingOptions(ranking_mode="cheapest", result_sort="price"),
-                        )
+        with patch("fast_flights.fetcher._build_default_client", return_value=object()):
+            with patch("fast_flights.fetcher.fetch_shopping_results", side_effect=fake_fetch_shopping_results):
+                with self.assertRaisesRegex(
+                    ValueError,
+                    "Could not fetch exact shopping results for the requested return leg.",
+                ):
+                    get_return_flights(
+                        selected,
+                        shopping=ShoppingOptions(ranking_mode="cheapest", result_sort="price"),
+                        transport="rpc",
+                    )
 
         self.assertEqual(observed["selected_legs"], selected.selected_legs)
 

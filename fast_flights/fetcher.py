@@ -3,11 +3,14 @@ from __future__ import annotations
 import json
 import logging
 from dataclasses import dataclass
-from typing import overload, TYPE_CHECKING
+from time import perf_counter
+from typing import Literal, overload, TYPE_CHECKING
 
 from primp import Client
 
+from .errors import FastFlightsError, SelectionDecodeError, check_page_response
 from .integrations.base import Integration
+from .model import ResponseDiagnostics
 from .parser import MetaList, parse
 from .querying import Query, ReturnQuery, build_booking_tfs
 from .shopping_options import ShoppingOptions
@@ -20,6 +23,8 @@ if TYPE_CHECKING:
     from .model import Flights
     from .querying import FlightQuery, Passengers
     from .types import SeatType
+
+Transport = Literal["auto", "page", "rpc"]
 
 URL = "https://www.google.com/travel/flights"
 DEFAULT_IMPERSONATE = "chrome_145"
@@ -39,7 +44,14 @@ def _build_default_client(*, proxy: str | None = None) -> Client:
 
 
 @overload
-def get_flights(q: str, /, *, proxy: str | None = None, shopping: ShoppingOptions | None = None) -> MetaList:
+def get_flights(
+    q: str,
+    /,
+    *,
+    proxy: str | None = None,
+    integration: Integration | None = None,
+    transport: Transport = "auto",
+) -> MetaList:
     """Get flights using a str query.
 
     Examples:
@@ -48,13 +60,21 @@ def get_flights(q: str, /, *, proxy: str | None = None, shopping: ShoppingOption
 
 
 @overload
-def get_flights(q: Query, /, *, proxy: str | None = None, shopping: ShoppingOptions | None = None) -> MetaList:
+def get_flights(
+    q: Query | ReturnQuery,
+    /,
+    *,
+    proxy: str | None = None,
+    integration: Integration | None = None,
+    shopping: ShoppingOptions | None = None,
+    transport: Transport = "auto",
+) -> MetaList:
     """Get flights using a structured query.
 
     Example:
     ```python
     get_flights(
-        query(
+        create_query(
             flights=[
                 FlightQuery(
                     date="2025-12-22",
@@ -80,57 +100,122 @@ def get_flights(
     proxy: str | None = None,
     integration: Integration | None = None,
     shopping: ShoppingOptions | None = None,
+    transport: Transport = "auto",
 ) -> MetaList:
     """Get flights.
+
+    One call uses one transport. It never tries another one on its own.
 
     Args:
         q: The query.
         proxy (str, optional): Proxy.
         integration (Integration | None, optional): You can use Playwright or your own fetching config.
+            Only the page transport uses it.
+        shopping: Google's ranking mode and sort order.
+        transport: ``"page"`` reads the results page. ``"rpc"`` calls the
+            shopping RPC, which Google often refuses. ``"auto"`` uses the page
+            for one-way and round trips, and the RPC for multi-city trips,
+            because their page holds no flights.
+
+    Returns:
+        The flights. An empty list with ``diagnostics.status == "empty"`` means
+        that Google listed none.
+
+    Raises:
+        ChallengeError: Google asked for a bot check.
+        PageFetchError: The page came back with an HTTP error.
+        PageFormatError: The page's flight data could not be read.
     """
-    if isinstance(q, str):
-        q = Query.from_url(q)
+    _check_transport(transport)
+    if not isinstance(q, Query):
+        if transport == "rpc":
+            raise ValueError("The shopping RPC needs a Query from create_query().")
+        if isinstance(q, str) and shopping is not None:
+            raise ValueError("Sorting needs a Query from create_query().")
+        page_query = q if shopping is None else q.for_page(shopping)
+        return _get_page_results(page_query, proxy=proxy, integration=integration, shopping=shopping)
 
-    # For multi-city and explicit shopping sort requests, the initial HTML
-    # does not preserve the RPC ordering/metadata we want to expose.
-    # q.trip == 3 corresponds to multi-city in TRIP_LOOKUP
-    if isinstance(q, Query) and (q.trip == 3 or shopping is not None):
-        client = _build_default_client(proxy=proxy)
-        if not q._flights:
-            raise ValueError("Multi-city search requires flight models. Pass FlightQuery legs into create_query.")
+    if transport == "rpc" or (transport == "auto" and _is_multi_city(q)):
+        return _get_rpc_results(q, proxy=proxy, shopping=shopping)
+    if _is_multi_city(q):
+        raise ValueError("The results page holds no multi-city flights. Use transport='rpc'.")
 
-        # Reverse-lookup seat string from protobuf enum value
-        from .querying import SEAT_LOOKUP
-        seat_str = "economy"
-        for name, val in SEAT_LOOKUP.items():
-            if val == q.seat:
-                seat_str = name
-                break
+    result = _get_page_results(
+        q.for_page(shopping), proxy=proxy, integration=integration, shopping=shopping
+    )
+    _set_price_basis(result, "trip_total")
+    return result
 
-        p = _query_passengers(q)
-        _, _, _, flights_found = fetch_shopping_results(
-            client=client,
-            legs=q._flights,
-            tokens=[],
-            shopping=shopping,
-            language=q.language if q.language else "en-US",
-            currency=q.currency if q.currency else "USD",
-            seat=seat_str,
-            passenger_counts=(p.adults, p.children, p.infants_in_seat, p.infants_on_lap),
-        )
-        # return empty list if none to maintain compatibility
-        return flights_found if flights_found is not None else MetaList()
 
-    from time import perf_counter as _pc
-    from .model import ResponseDiagnostics
-    _t0 = _pc()
-    html = fetch_flights_html(q, proxy=proxy, integration=integration)
-    result = parse(html)
+def _check_transport(transport: str) -> None:
+    if transport not in ("auto", "page", "rpc"):
+        raise ValueError(f"Unknown transport: {transport!r}")
+
+
+def _is_multi_city(query: Query) -> bool:
+    return query.trip == 3
+
+
+def _set_price_basis(result: MetaList, basis: Literal["trip_total", "one_way"]) -> None:
+    shopping = getattr(getattr(result, "metadata", None), "shopping", None)
+    if shopping is not None:
+        shopping.price_basis = basis
+
+
+def _get_rpc_results(
+    q: Query, *, proxy: str | None = None, shopping: ShoppingOptions | None = None
+) -> MetaList:
+    if not q._flights:
+        raise ValueError("The shopping RPC requires flight models. Pass FlightQuery legs into create_query.")
+    p = _query_passengers(q)
+    _, _, _, flights_found = fetch_shopping_results(
+        client=_build_default_client(proxy=proxy),
+        legs=q._flights,
+        tokens=[],
+        shopping=shopping,
+        language=q.language if q.language else "en-US",
+        currency=q.currency if q.currency else "USD",
+        seat=_query_seat_name(q),
+        passenger_counts=(p.adults, p.children, p.infants_in_seat, p.infants_on_lap),
+    )
+    if flights_found is None:
+        return MetaList()
+    _set_price_basis(flights_found, "trip_total")
+    return flights_found
+
+
+def _get_page_results(
+    q: Query | ReturnQuery | str,
+    *,
+    proxy: str | None = None,
+    integration: Integration | None = None,
+    shopping: ShoppingOptions | None = None,
+) -> MetaList:
+    """Fetch and parse one results page, with diagnostics on success and on error."""
+    started = perf_counter()
+
+    def elapsed_ms() -> float:
+        return round((perf_counter() - started) * 1000, 1)
+
+    try:
+        html = fetch_flights_html(q, proxy=proxy, integration=integration)
+        result = parse(html, shopping=shopping, source="page")
+    except FastFlightsError as exc:
+        if exc.diagnostics is not None:
+            exc.diagnostics.elapsed_ms = elapsed_ms()
+        raise
     result.diagnostics = ResponseDiagnostics(
         status="ok" if len(result) > 0 else "empty",
         http_status=200,
-        elapsed_ms=round((_pc() - _t0) * 1000, 1),
+        elapsed_ms=elapsed_ms(),
+        error_code=getattr(result.diagnostics, "error_code", None),
     )
+    meta = getattr(getattr(result, "metadata", None), "shopping", None)
+    if meta is not None:
+        # The page only names the ranking when a sort order was asked for.
+        meta.ranking_mode = meta.ranking_mode or "best"
+        if meta.result_sort is None and not getattr(q, "tfu", ""):
+            meta.result_sort = "top_flights"
     return result
 
 
@@ -141,6 +226,8 @@ def get_return_flights(
     proxy: str | None = None,
     integration: Integration | None = None,
     shopping: ShoppingOptions | None = None,
+    transport: Transport = "auto",
+    one_way_fallback: bool = True,
 ) -> MetaList:
     """Get return flights after selecting an outbound flight.
 
@@ -148,63 +235,132 @@ def get_return_flights(
     :class:`ReturnQuery` from the original query and a chosen outbound
     flight, then pass it here to retrieve the available return options.
 
+    Prices are totals for the whole trip, and
+    ``result.metadata.shopping.price_basis`` is ``"trip_total"``. Google may
+    list no returns for the chosen flight, for example because it sold out.
+    A one-way search for the return leg is then used instead, and
+    ``price_basis`` is ``"one_way"``: do not show those prices as a total.
+
     Args:
         q: A :class:`ReturnQuery` created by :func:`select_flight`.
         proxy (str, optional): Proxy.
-    """
-    expected_leg = _get_expected_return_leg(q)
-    if expected_leg is None:
-        return parse(fetch_flights_html(q, proxy=proxy, integration=integration))
+        integration: Custom fetching. Only the page transport uses it.
+        shopping: Google's ranking mode and sort order.
+        transport: See :func:`get_flights`. ``"rpc"`` has no one-way fallback.
+        one_way_fallback: Set to ``False`` to get an empty list instead of
+            one-way prices.
 
+    Raises:
+        SelectionDecodeError: The outbound flight could not be read, and
+            ``one_way_fallback`` is ``False``.
+        ChallengeError, PageFetchError, PageFormatError: As in
+            :func:`get_flights`. These never turn into one-way prices.
+    """
+    _check_transport(transport)
+    expected_leg = _get_expected_return_leg(q)
+    if transport == "rpc":
+        return _get_return_rpc_results(q, expected_leg, proxy=proxy, shopping=shopping)
+    if expected_leg is None:
+        return _get_page_results(q, proxy=proxy, integration=integration)
+    if _is_multi_city(q.base):
+        if transport == "page":
+            raise ValueError("The results page holds no multi-city flights. Use transport='rpc'.")
+        return _get_next_multicity_leg(
+            q, expected_leg, proxy=proxy, integration=integration, shopping=shopping
+        )
+
+    if q.is_decodable:
+        result = _get_page_results(
+            q.for_page(shopping), proxy=proxy, integration=integration, shopping=shopping
+        )
+        if _is_return_of(result, q, expected_leg):
+            _set_price_basis(result, "trip_total")
+            return result
+        if not one_way_fallback:
+            # Whatever the page listed, it was not returns for this selection.
+            empty = MetaList()
+            empty.metadata = getattr(result, "metadata", None)
+            if empty.metadata is not None and empty.metadata.shopping is not None:
+                empty.metadata.shopping.groups = []
+                empty.metadata.shopping.cheapest_price = None
+            empty.diagnostics = result.diagnostics
+            empty.diagnostics.status = "empty"
+            return empty
+    elif not one_way_fallback:
+        raise SelectionDecodeError("The selected outbound flight could not be read from its select_data.")
+
+    return _get_directional_leg_results(
+        q.base, q.next_leg_index, proxy=proxy, integration=integration, shopping=shopping
+    )
+
+
+def _is_return_of(results: MetaList, q: ReturnQuery, expected_leg: "FlightQuery") -> bool:
+    """Whether these flights go back from where the selected outbound flight went.
+
+    A search can name a city (``LON``) while flights name an airport (``LGW``),
+    so the airports of the selected flight count as well.
+    """
+    if _results_match_leg(results, expected_leg):
+        return True
+    outbound = q.selected_legs[0]
+    start, end = outbound[0].from_airport, outbound[-1].to_airport
+    routes = {
+        (f.flights[0].from_airport.code, f.flights[-1].to_airport.code) for f in results if f.flights
+    }
+    return (end, start) in routes and (start, end) not in routes
+
+
+def _get_return_rpc_results(
+    q: ReturnQuery,
+    expected_leg: "FlightQuery | None",
+    *,
+    proxy: str | None = None,
+    shopping: ShoppingOptions | None = None,
+) -> MetaList:
+    if expected_leg is None:
+        raise ValueError("ReturnQuery is missing the expected next leg.")
+    if not q.base._flights:
+        raise ValueError("ReturnQuery base query is missing flight models.")
+    p = _query_passengers(q.base)
+    _, _, _, flights_found = fetch_shopping_results(
+        client=_build_default_client(proxy=proxy),
+        legs=q.base._flights,
+        tokens=list(q.selection_tokens),
+        shopping=shopping,
+        selected_legs=q.selected_legs,
+        language=q.base.language if q.base.language else "en-US",
+        currency=q.base.currency if q.base.currency else "USD",
+        seat=_query_seat_name(q.base),
+        passenger_counts=(p.adults, p.children, p.infants_in_seat, p.infants_on_lap),
+        referer=q.url(),
+    )
+    if flights_found and _results_match_leg(flights_found, expected_leg):
+        _set_price_basis(flights_found, "trip_total")
+        return flights_found
+    raise ValueError("Could not fetch exact shopping results for the requested return leg.")
+
+
+def _get_next_multicity_leg(
+    q: ReturnQuery,
+    expected_leg: "FlightQuery",
+    *,
+    proxy: str | None = None,
+    integration: Integration | None = None,
+    shopping: ShoppingOptions | None = None,
+) -> MetaList:
     selected_results = _get_selected_html_results(
-        q,
-        expected_leg,
-        proxy=proxy,
-        integration=integration,
+        q, expected_leg, proxy=proxy, integration=integration
     )
     if selected_results is not None:
         return selected_results
-
-    bundled_results = None
-    if integration is None and shopping is None:
+    if shopping is not None:
+        return _get_return_rpc_results(q, expected_leg, proxy=proxy, shopping=shopping)
+    if integration is None:
         bundled_results = _get_bundled_leg_results(q, proxy=proxy)
         if bundled_results is not None:
             return bundled_results
-
-    if shopping is not None:
-        expected_leg = _get_expected_return_leg(q)
-        if expected_leg is None:
-            raise ValueError("ReturnQuery is missing the expected next leg.")
-        if not q.base._flights:
-            raise ValueError("ReturnQuery base query is missing flight models.")
-        client = _build_default_client(proxy=proxy)
-        p = _query_passengers(q.base)
-        _, _, _, flights_found = fetch_shopping_results(
-            client=client,
-            legs=q.base._flights,
-            tokens=list(q.selection_tokens),
-            shopping=shopping,
-            selected_legs=q.selected_legs,
-            language=q.base.language if q.base.language else "en-US",
-            currency=q.base.currency if q.base.currency else "USD",
-            seat=_query_seat_name(q.base),
-            passenger_counts=(p.adults, p.children, p.infants_in_seat, p.infants_on_lap),
-            referer=q.url(),
-        )
-        if flights_found and _results_match_leg(flights_found, expected_leg):
-            return flights_found
-        raise ValueError("Could not fetch exact shopping results for the requested return leg.")
-
-    # Google's selected-flight HTML no longer reliably SSRs the reverse leg,
-    # but replaying the browser-style selected ``tfs`` can also fail if the
-    # selected itinerary metadata is incomplete. Fall back to an independent
-    # one-way query so the returned segment data still matches the requested
-    # direction.
     return _get_directional_leg_results(
-        q.base,
-        q.next_leg_index,
-        proxy=proxy,
-        integration=integration,
+        q.base, q.next_leg_index, proxy=proxy, integration=integration
     )
 
 
@@ -301,12 +457,9 @@ def fetch_flights_html(
                 "cookie": "CONSENT=YES+cb.20230810-00-p0.en+FX+874; SOCS=CAISHAgCEhJnd3NfMjAyMzA4MTAtMF9SQzIaAmVuIAEaBgiA_LyaBg"
             }
         )
-        if res.status_code != 200:
-            raise RuntimeError(
-                f"Google Flights returned HTTP {res.status_code}. "
-                "The request may have been blocked or rate-limited."
-            )
-        return res.text
+        html = res.text
+        check_page_response(res.status_code, str(res.url), html)
+        return html
 
     else:
         return integration.fetch_html(q)
@@ -665,6 +818,7 @@ def _get_directional_leg_results(
     *,
     proxy: str | None = None,
     integration: Integration | None = None,
+    shopping: ShoppingOptions | None = None,
 ) -> MetaList:
     from .querying import create_query
 
@@ -681,7 +835,9 @@ def _get_directional_leg_results(
         language=base.language,
         currency=base.currency,
     )
-    return get_flights(one_way_query, proxy=proxy, integration=integration)
+    results = get_flights(one_way_query, proxy=proxy, integration=integration, shopping=shopping)
+    _set_price_basis(results, "one_way")
+    return results
 
 
 def get_flights_multicity_chained(
