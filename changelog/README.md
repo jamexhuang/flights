@@ -9,6 +9,7 @@ add it to the index below (newest first).
 
 ## Entries
 
+- [v3.9.2 – A refusal without details is recognised](2026-12-28-short-refusals.md) — 2026-12-28
 - [v3.9.1 – Bot checks and fetch errors reach the caller everywhere](2026-12-28-errors-reach-the-caller.md) — 2026-12-28
 - [v3.9.0 – Page-first fares, correct return prices and typed errors](2026-12-28-page-first-fares.md) — 2026-12-28
 - [v3.8.0 – Shopping passenger counts & response diagnostics](2026-07-08-passenger-counts-and-diagnostics.md) — 2026-07-08

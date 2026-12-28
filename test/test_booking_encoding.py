@@ -1,6 +1,7 @@
 import unittest
 
-from fast_flights import FlightQuery, Passengers, create_query
+from _pages import PageServer, page
+from fast_flights import FlightQuery, Passengers, create_query, get_flights, select_flight
 from fast_flights.querying import SelectedSegment, build_booking_tfs
 
 EASYJET = ((SelectedSegment("LGW", "2027-02-18", "RAK", "U2", "8709"),),)
@@ -42,6 +43,21 @@ class BookingEncodingTest(unittest.TestCase):
             build_booking_tfs(_query(trip="one-way"), EASYJET),
             "CBwQARpAEgoyMDI3LTAyLTE4IiAKA0xHVxIKMjAyNy0wMi0xOBoDUkFLKgJVMjIEODcwOWoHCAESA0xHV3IHCAESA1JBS0ABSAFwAYIBCwj___________8BmAEC",
         )
+
+    def test_multi_city_link_from_one_way_searches(self):
+        legs = [
+            FlightQuery(date="2027-02-18", from_airport="LGW", to_airport="RAK"),
+            FlightQuery(date="2027-03-03", from_airport="LGW", to_airport="RAK"),
+        ]
+        choice = create_query(flights=legs, trip="multi-city")
+        for leg in legs:
+            one_way = create_query(flights=[leg], trip="one-way")
+            options = get_flights(one_way, integration=PageServer(page("rt_price")))
+            choice = select_flight(choice, options[0])
+        self.assertEqual((choice.next_leg_index, choice.is_decodable), (2, True))
+        self.assertEqual([leg[0].flight_number for leg in choice.selected_legs], ["8709", "8709"])
+        # Opened on Google Flights with real flights: "Multi-city trip", with a total.
+        self.assertEqual(build_booking_tfs(choice.base, choice.selected_legs)[:8], "CAIQAhpA")
 
     def test_family(self):
         self.assertEqual(

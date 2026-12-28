@@ -237,6 +237,12 @@ The browser provider captures the real `GetShoppingResults` response and feeds t
 
 There are three supported multi-city workflows.
 
+> **Since December 2026 Google refuses most multi-city RPC calls.** The refused
+> call returns no flights, with `diagnostics.status == "rejected"`, and
+> `total_price` is `None`. The results page holds no multi-city flights either.
+> Until that changes, search the legs one by one (workflow 2) and add up the
+> prices, as shown under [When Google refuses](docs/multicity.md#when-google-refuses).
+
 ### 1. Total trip price + directional per-leg options
 
 Use `get_flights_multicity_chained()` when you want Google's bundled multi-city pricing plus correctly directed parsed options for each leg.

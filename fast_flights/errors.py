@@ -67,7 +67,13 @@ def _is_challenge_url(url: str | None) -> bool:
 
 
 def google_error_code(value: object) -> int | None:
-    """The code in Google's ``[13, null, [["type.googleapis.com/…ErrorResponse", …]]]``."""
+    """The code in Google's ``[13, null, [["type.googleapis.com/…ErrorResponse", …]]]``.
+
+    Google also sends the code on its own, as ``[13]``. Only the codes that mean
+    something here are accepted in that form.
+    """
+    if type(value) is list and len(value) == 1:
+        return value[0] if type(value[0]) is int and value[0] in (INVALID_SEARCH, REFUSED) else None
     try:
         if type(value[0]) is int and value[2][0][0].endswith(".ErrorResponse"):
             return value[0]

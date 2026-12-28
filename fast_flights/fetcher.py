@@ -872,8 +872,10 @@ def get_flights_multicity_chained(
 ) -> list[MulticityLegChained]:
     """Search a multi-city itinerary and return available options with total trip prices.
 
-    Google still exposes bundled total itinerary pricing via the multi-city RPC,
-    but later-leg HTML chaining no longer yields correctly directed segment data.
+    Google exposes bundled total itinerary pricing via the multi-city RPC only, and
+    later-leg HTML chaining no longer yields correctly directed segment data.
+    Since December 2026 it refuses most of these calls; ``total_price`` is then
+    ``None``.
     This function therefore combines:
 
     * one multi-city RPC call for the bundled ``total_price``

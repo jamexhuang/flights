@@ -2,6 +2,12 @@
 
 `faster-flights` supports multi-city itineraries, but there are different workflows depending on whether you want Google's bundled total price or detailed per-leg results.
 
+> **Since December 2026 Google refuses most multi-city RPC calls.** The refused
+> call returns no flights, with `diagnostics.status == "rejected"`, and
+> `total_price` is `None`. The results page holds no multi-city flights either.
+> Until that changes, search the legs one by one (workflow 2) and add up the
+> prices, as shown under [When Google refuses](#when-google-refuses).
+
 ## Workflow 1: `get_flights_multicity_chained()`
 
 Use this when you want Google's bundled multi-city pricing plus correctly directed parsed options for each requested leg.
@@ -75,6 +81,38 @@ for leg in legs:
 ### Tradeoff
 
 This does not use Google's bundled multi-city total price. You are looking at independent one-way searches.
+
+## When Google refuses
+
+Search each leg as a one-way trip, then chain the chosen flights on a multi-city
+query. The link opens Google's own summary of the whole trip, with its real price.
+
+```python
+from fast_flights import FlightQuery, create_query, get_flights_multicity, select_flight
+from fast_flights.querying import build_booking_url
+
+legs = [
+    FlightQuery(date="2027-02-18", from_airport="LGW", to_airport="BCN"),
+    FlightQuery(date="2027-02-23", from_airport="BCN", to_airport="FCO"),
+    FlightQuery(date="2027-02-27", from_airport="FCO", to_airport="LGW"),
+]
+
+choice = create_query(flights=legs, trip="multi-city", language="en", currency="GBP")
+total = 0
+for leg in get_flights_multicity(legs, language="en", currency="GBP"):
+    flight = min((f for f in leg.results if f.price), key=lambda f: f.price)
+    total += flight.price
+    choice = select_flight(choice, flight)
+
+print(total)
+print(build_booking_url(choice.base, choice.selected_legs))
+```
+
+The sum is an estimate. In December 2026 it matched Google's own total for all of
+the trips compared that had three or more legs, and for a two-leg trip in business
+class. For economy trips with two legs, such as London–Tokyo and Osaka–London,
+Google often sells one ticket for less than the sum. The link shows that price.
+Check yourself that each flight leaves after the one before it has landed.
 
 ## Workflow 3: Hybrid
 

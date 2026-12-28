@@ -140,7 +140,8 @@ def _extract_full_flights_list(
 
 def _rpc_error_code(raw_response_text: str) -> int | None:
     """Google's error code in an HTTP 200 answer such as
-    ``[["wrb.fr",null,null,null,null,[13,null,[["type.googleapis.com/…ErrorResponse",…]]]]]``."""
+    ``[["wrb.fr",null,null,null,null,[13,null,[["type.googleapis.com/…ErrorResponse",…]]]]]``
+    or, without details, ``[["wrb.fr",null,null,null,null,[13]]]``."""
     for line in raw_response_text.split("\n"):
         if line.startswith('[["wrb.fr"'):
             try:

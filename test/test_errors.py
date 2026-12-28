@@ -25,6 +25,13 @@ REJECTED = (
     '[["di",34],["af.httprm",33,"-1",7]]\n25\n[["e",4,null,null,363]]'
 )
 
+# Captured 28 Dec 2026: the same refusal without details, for one-way and multi-city.
+REJECTED_SHORT = (
+    ")]}'\n\n59\n"
+    '[["wrb.fr",null,null,null,null,[13]]]\n55\n'
+    '[["di",21],["af.httprm",20,"-1",7]]\n25\n[["e",4,null,null,150]]'
+)
+
 
 def _query():
     return create_query(
@@ -124,6 +131,16 @@ class PageOutcomeTest(unittest.TestCase):
             diagnostics = caught.exception.diagnostics
             self.assertEqual((diagnostics.status, diagnostics.error_code), ("rejected", code))
 
+    def test_a_page_can_be_refused_without_details_too(self):
+        with self.assertRaisesRegex(PageFetchError, "error 13") as caught:
+            _get(text=html_for([13]))
+        self.assertEqual(caught.exception.diagnostics.status, "rejected")
+        result = _get(text=html_for([3]))
+        self.assertEqual((len(result), result.diagnostics.status), (0, "empty"))
+        for value in ([7], [13, None], [13.0]):
+            with self.assertRaises(PageFormatError):
+                _get(text=html_for(value))
+
     def test_flights_without_a_fare_are_not_a_layout_change(self):
         data = payload("rt_eco")
         for group in (2, 3):
@@ -182,6 +199,34 @@ class RpcOutcomeTest(unittest.TestCase):
         client, flights = self._call(REJECTED.replace("[13,", "[3,"))
         self.assertEqual((client.post.call_count, flights.diagnostics.status), (1, "empty"))
         self.assertEqual(flights.diagnostics.error_code, 3)
+
+    def test_a_refusal_without_details_is_not_retried(self):
+        client, flights = self._call(*[REJECTED_SHORT] * 4)
+        self.assertEqual((client.post.call_count, flights.diagnostics.status), (1, "rejected"))
+        self.assertEqual((flights.diagnostics.error_code, flights.diagnostics.attempts), (13, 1))
+
+        client, flights = self._call(*[REJECTED_SHORT.replace("[13]", "[3]")] * 4)
+        self.assertEqual((client.post.call_count, flights.diagnostics.status), (1, "empty"))
+
+    def test_a_multi_city_refusal_reaches_the_caller(self):
+        query = create_query(
+            flights=[
+                FlightQuery(date="2027-02-18", from_airport="LGW", to_airport="BCN"),
+                FlightQuery(date="2027-02-23", from_airport="BCN", to_airport="LGW"),
+            ],
+            trip="multi-city",
+        )
+        client = _client(text=REJECTED_SHORT)
+        with patch("fast_flights.fetcher._build_default_client", return_value=client), patch("time.sleep"):
+            result = get_flights(query)
+        self.assertEqual((len(result), result.diagnostics.status), (0, "rejected"))
+        self.assertEqual(client.post.call_count, 1)
+
+    def test_other_short_answers_are_still_retried(self):
+        for value in ("[7]", "[13,null]", "[[13]]", '["13"]', "[13.0]", "[true]", "[]", "13", "null"):
+            text = REJECTED_SHORT.replace("[13]", value)
+            client, flights = self._call(text, text, max_retries=1)
+            self.assertEqual((client.post.call_count, flights.diagnostics.status), (2, "empty"), value)
 
     def test_other_empty_answers_are_still_retried(self):
         for text in (")]}'\n\n5\n[[\"wrb.fr\"]]\n", "", REJECTED.replace("[13,", "[7,").replace("ErrorResponse", "Other")):
